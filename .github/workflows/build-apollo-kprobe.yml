@@ -42,7 +42,7 @@ jobs:
           unzip -q /tmp/proton-clang.zip -d "$HOME/proton-clang"
           test -x "$HOME/proton-clang/proton-clang-20210522/bin/clang"
 
-      - name: Enable KPROBES and ftrace in apollo_defconfig
+      - name: Enable minimal KPROBES and ftrace in apollo_defconfig
         shell: bash
         run: |
           python3 - <<'PY'
@@ -55,10 +55,12 @@ jobs:
               "CONFIG_KRETPROBES",
               "CONFIG_FUNCTION_TRACER",
               "CONFIG_DYNAMIC_FTRACE",
-              "CONFIG_DYNAMIC_FTRACE_WITH_REGS",
-              "CONFIG_FUNCTION_GRAPH_TRACER",
               "CONFIG_KALLSYMS",
               "CONFIG_KALLSYMS_ALL",
+          ]
+          managed = enabled + [
+              "CONFIG_DYNAMIC_FTRACE_WITH_REGS",
+              "CONFIG_FUNCTION_GRAPH_TRACER",
           ]
 
           lines = path.read_text(encoding="utf-8").splitlines()
@@ -67,7 +69,7 @@ jobs:
               symbol = line.split("=", 1)[0]
               if symbol.startswith("# "):
                   symbol = symbol[2:].removesuffix(" is not set")
-              if symbol not in enabled:
+              if symbol not in managed:
                   kept.append(line)
 
           kept.extend(f"{symbol}=y" for symbol in enabled)
@@ -78,9 +80,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache_mikernel
-          key: apollo-kprobe-${{ runner.os }}-${{ github.sha }}
+          key: apollo-kprobe-ftrace-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
-            apollo-kprobe-${{ runner.os }}-
+            apollo-kprobe-ftrace-${{ runner.os }}-
 
       - name: Build Apollo AOSP and MIUI kernels
         shell: bash
@@ -94,13 +96,30 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          test -f out/.config
-          grep -E '^CONFIG_KPROBES=y$' out/.config
-          grep -E '^CONFIG_KPROBE_EVENTS=y$' out/.config
-          grep -E '^CONFIG_FUNCTION_TRACER=y$' out/.config
-          grep -E '^CONFIG_DYNAMIC_FTRACE=y$' out/.config
-          grep -E '^CONFIG_KALLSYMS=y$' out/.config
-          grep -E '^CONFIG_KALLSYMS_ALL=y$' out/.config
+          for file in out/.config out/include/config/auto.conf; do
+            test -f "$file"
+            grep -E '^CONFIG_KPROBES=y$' "$file"
+            grep -E '^CONFIG_KPROBE_EVENTS=y$' "$file"
+            grep -E '^CONFIG_KRETPROBES=y$' "$file"
+            grep -E '^CONFIG_FUNCTION_TRACER=y$' "$file"
+            grep -E '^CONFIG_DYNAMIC_FTRACE=y$' "$file"
+            grep -E '^CONFIG_KALLSYMS=y$' "$file"
+            grep -E '^CONFIG_KALLSYMS_ALL=y$' "$file"
+          done
+          grep -E '^#define CONFIG_KPROBES 1$' out/include/generated/autoconf.h
+          grep -E '^#define CONFIG_KPROBE_EVENTS 1$' out/include/generated/autoconf.h
+          grep -E '^#define CONFIG_FUNCTION_TRACER 1$' out/include/generated/autoconf.h
+          grep -E '^#define CONFIG_DYNAMIC_FTRACE 1$' out/include/generated/autoconf.h
+
+      - name: Upload configuration diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: apollo-config-diagnostics-${{ inputs.ksu }}
+          if-no-files-found: error
+          path: |
+            out/.config
+            out/include/config/auto.conf
+            out/include/generated/autoconf.h
 
       - name: Upload AOSP kernel zip
         uses: actions/upload-artifact@v4
