@@ -1,0 +1,117 @@
+name: Build Apollo MIUI KPROBE
+
+on:
+  workflow_dispatch:
+    inputs:
+      ksu:
+        description: Build with SukiSU/SUSFS
+        required: true
+        default: "ksu"
+        type: choice
+        options:
+          - ksu
+          - noksu
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential git curl wget bison flex zip unzip \
+            bc cpio libssl-dev libelf-dev ccache python-is-python3
+
+      - name: Download Proton Clang 20210522
+        run: |
+          mkdir -p "$HOME/proton-clang"
+          curl -L --retry 5 --retry-delay 3 \
+            -o /tmp/proton-clang.zip \
+            "https://github.com/kdrag0n/proton-clang/archive/refs/tags/20210522.zip"
+          unzip -q /tmp/proton-clang.zip -d "$HOME/proton-clang"
+          test -x "$HOME/proton-clang/proton-clang-20210522/bin/clang"
+
+      - name: Enable KPROBES and ftrace in apollo_defconfig
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("arch/arm64/configs/apollo_defconfig")
+          enabled = [
+              "CONFIG_KPROBES",
+              "CONFIG_KPROBE_EVENTS",
+              "CONFIG_KRETPROBES",
+              "CONFIG_FUNCTION_TRACER",
+              "CONFIG_DYNAMIC_FTRACE",
+              "CONFIG_DYNAMIC_FTRACE_WITH_REGS",
+              "CONFIG_FUNCTION_GRAPH_TRACER",
+              "CONFIG_KALLSYMS",
+              "CONFIG_KALLSYMS_ALL",
+          ]
+
+          lines = path.read_text(encoding="utf-8").splitlines()
+          kept = []
+          for line in lines:
+              symbol = line.split("=", 1)[0]
+              if symbol.startswith("# "):
+                  symbol = symbol[2:].removesuffix(" is not set")
+              if symbol not in enabled:
+                  kept.append(line)
+
+          kept.extend(f"{symbol}=y" for symbol in enabled)
+          path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+          PY
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache_mikernel
+          key: apollo-kprobe-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            apollo-kprobe-${{ runner.os }}-
+
+      - name: Build Apollo AOSP and MIUI kernels
+        shell: bash
+        env:
+          CCACHE_COMPRESS: "true"
+        run: |
+          chmod +x build.sh
+          bash build.sh apollo "${{ inputs.ksu }}"
+
+      - name: Verify final MIUI configuration
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test -f out/.config
+          grep -E '^CONFIG_KPROBES=y$' out/.config
+          grep -E '^CONFIG_KPROBE_EVENTS=y$' out/.config
+          grep -E '^CONFIG_FUNCTION_TRACER=y$' out/.config
+          grep -E '^CONFIG_DYNAMIC_FTRACE=y$' out/.config
+          grep -E '^CONFIG_KALLSYMS=y$' out/.config
+          grep -E '^CONFIG_KALLSYMS_ALL=y$' out/.config
+
+      - name: Upload AOSP kernel zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: apollo-aosp-kprobe-${{ inputs.ksu }}
+          if-no-files-found: error
+          path: Kernel_AOSP_apollo_*.zip
+
+      - name: Upload MIUI kernel zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: apollo-miui-kprobe-${{ inputs.ksu }}
+          if-no-files-found: error
+          path: Kernel_MIUI_apollo_*.zip
