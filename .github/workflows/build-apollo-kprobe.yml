@@ -35,7 +35,11 @@ jobs:
 
           path = Path("build.sh")
           text = path.read_text(encoding="utf-8")
-          text = text.replace("    -e KPM\n", "")
+          text = text.replace(
+              "    -d KSU_SUSFS_SUS_SU \\\n"
+              "    -e KPM\n",
+              "    -d KSU_SUSFS_SUS_SU\n",
+          )
 
           pattern = re.compile(
               r"\n# Patch for SukiSU KPM support\..*?\nfi\n",
